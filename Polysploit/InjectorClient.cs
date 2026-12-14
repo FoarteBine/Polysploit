@@ -126,6 +126,9 @@ namespace Polysploit
 
         #region Injection / remote calls
 
+        /// <summary>Process IDs of running Polytoria clients.</summary>
+        public static IEnumerable<uint> GameProcessIds() => EnumGameProcessIds();
+
         private static IEnumerable<uint> EnumGameProcessIds()
         {
             IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -139,8 +142,7 @@ namespace Polysploit
                 do
                 {
                     string name = pe.szExeFile;
-                    if (name.Contains("Polytoria", StringComparison.OrdinalIgnoreCase) ||
-                        name.Contains("Roblox", StringComparison.OrdinalIgnoreCase))
+                    if (name.Contains("Polytoria", StringComparison.OrdinalIgnoreCase))
                     {
                         yield return pe.th32ProcessID;
                     }
@@ -292,19 +294,32 @@ namespace Polysploit
             {
                 if (_luauCompile != null) return true;
 
-                _compilerDll = LoadLibraryW(CompilerDllName);
-                if (_compilerDll == IntPtr.Zero) return false;
+                // Game folder first: that compiler matches the Luau version of the
+                // client. Then the app folder, then the default search path.
+                var candidates = new List<string>();
+                foreach (var dir in GameInstall.Directories())
+                    candidates.Add(Path.Combine(dir, CompilerDllName));
+                candidates.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, CompilerDllName));
+                candidates.Add(CompilerDllName);
 
-                IntPtr proc = GetProcAddress(_compilerDll, "luau_compile");
-                if (proc == IntPtr.Zero)
+                foreach (var path in candidates)
                 {
-                    FreeLibrary(_compilerDll);
-                    _compilerDll = IntPtr.Zero;
-                    return false;
+                    IntPtr h = LoadLibraryW(path);
+                    if (h == IntPtr.Zero) continue;
+
+                    IntPtr proc = GetProcAddress(h, "luau_compile");
+                    if (proc == IntPtr.Zero)
+                    {
+                        FreeLibrary(h);
+                        continue;
+                    }
+
+                    _compilerDll = h;
+                    _luauCompile = Marshal.GetDelegateForFunctionPointer<LuauCompileDelegate>(proc);
+                    return true;
                 }
 
-                _luauCompile = Marshal.GetDelegateForFunctionPointer<LuauCompileDelegate>(proc);
-                return true;
+                return false;
             }
         }
 

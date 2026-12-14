@@ -27,7 +27,7 @@
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "winhttp.lib")
 
-#define VERSION "2.0"
+#define VERSION "2.01"
 #define LUA_GLOBALSINDEX (-10002)
 #define LUA_REGISTRYINDEX (-1001000)
 
@@ -2477,7 +2477,8 @@ static void run_loaded_thread(void* T, char* result_buf, int result_max) {
     }
 }
 
-// Load Luau.Compiler.dll: app dir (set by injector), game dir, then default search
+// Load Luau.Compiler.dll: game dir first (it matches the game's Luau version),
+// then the app dir (set by injector), then default search
 static std::wstring get_process_dir() {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -2489,9 +2490,9 @@ static std::wstring get_process_dir() {
 
 static bool init_compiler() {
     if (luau_compile) return true;
-    std::wstring dirs[3] = { g_appDir, get_process_dir(), L"" };
+    std::wstring dirs[3] = { get_process_dir(), g_appDir, L"" };
     for (auto& d : dirs) {
-        if (d.empty() && g_appDir.empty() && &d != &dirs[2]) continue;
+        if (d.empty() && &d != &dirs[2]) continue;
         std::wstring dll_path = d + L"Luau.Compiler.dll";
         HMODULE h = LoadLibraryW(dll_path.c_str());
         if (h) {
@@ -2605,7 +2606,7 @@ static bool HostIsGameProcess() {
     for (DWORD i = 0; i < n; i++) {
         if (path[i] >= L'A' && path[i] <= L'Z') path[i] = (wchar_t)(path[i] + 32);
     }
-    return wcsstr(path, L"polytoria") != nullptr || wcsstr(path, L"roblox") != nullptr;
+    return wcsstr(path, L"polytoria") != nullptr;
 }
 
 BOOL APIENTRY DllMain(HMODULE m, DWORD r, LPVOID) {

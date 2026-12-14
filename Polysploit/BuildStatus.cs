@@ -6,7 +6,7 @@ namespace Polysploit
     /// <summary>Version and detection status of this build, read from status.json.</summary>
     public sealed class BuildStatus
     {
-        public string PolysploitVersion { get; init; } = "2.0";
+        public string PolysploitVersion { get; init; } = "2.01";
         public string PolytoriaVersion { get; init; } = "unknown";
         public string Status { get; init; } = "undetected";
         public string Notes { get; init; } = "";
@@ -29,7 +29,7 @@ namespace Polysploit
                 var r = doc.RootElement;
                 return new BuildStatus
                 {
-                    PolysploitVersion = Str(r, "polysploit_version", "2.0"),
+                    PolysploitVersion = Str(r, "polysploit_version", "2.01"),
                     PolytoriaVersion = Str(r, "polytoria_version", "unknown"),
                     Status = Str(r, "status", "undetected"),
                     Notes = Str(r, "notes", ""),

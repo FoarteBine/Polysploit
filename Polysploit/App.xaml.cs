@@ -29,6 +29,17 @@ namespace Polysploit
                     : Status.Notes;
                 MessageBox.Show(details, "Polysploit - updating", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+            else
+            {
+                // Compare the installed client with the version this build supports.
+                string? gameVersion = GameInstall.DetectVersion();
+                if (gameVersion != null && !GameInstall.Matches(gameVersion, Status.PolytoriaVersion))
+                {
+                    MessageBox.Show(
+                        $"Installed Polytoria client is {gameVersion}, but Polysploit {Status.PolysploitVersion} supports {Status.PolytoriaVersion}. Some functions can fail. Wait for a Polysploit update.",
+                        "Polysploit - version", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
         }
     }
 }

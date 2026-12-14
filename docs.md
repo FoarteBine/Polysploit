@@ -6,7 +6,7 @@
 
 ```json
 {
-  "polysploit_version": "2.0",
+  "polysploit_version": "2.01",
   "polytoria_version": "2.0.29",
   "status": "undetected",
   "notes": "",
@@ -15,6 +15,8 @@
 ```
 
 `status` is `undetected`, `detected` or `updating`. A `detected` build shows an error and closes. An `updating` build shows a warning and starts. `notes` replaces the default message text.
+
+The GUI also reads the installed client version (`%APPDATA%\Polytoria\Client\<version>` or the running process folder) and warns when it differs from `polytoria_version`.
 
 ## Environment
 
@@ -30,7 +32,7 @@
 
 | Global | Type | Description |
 |---|---|---|
-| `_VERSION` | `string` | `"Polysploit v2.0"` |
+| `_VERSION` | `string` | `"Polysploit v2.01"` |
 | `_SHARED` | `table` | Empty table shared across all script executions |
 
 ## Script loading
@@ -38,6 +40,8 @@
 | Function | Returns | Description |
 |---|---|---|
 | `loadstring(source [, chunkname])` | `function` or `nil, error` | Compiles the source with `Luau.Compiler.dll` and loads the bytecode on the game state. Real compilation, no source rewriting. |
+
+The compiler is loaded from the game folder first (for example `%APPDATA%\Polytoria\Client\2.0.29`), because it matches the Luau version of the client. If it is missing there, the app folder and the default search path are used.
 
 ## File I/O
 

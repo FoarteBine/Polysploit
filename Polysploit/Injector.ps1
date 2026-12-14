@@ -43,7 +43,7 @@ function Remote-Call([IntPtr]$proc, [IntPtr]$addr, [byte[]]$bytes) {
   return $code
 }
 
-$targets = Get-Process | Where-Object { $_.ProcessName -match 'Polytoria|Roblox' }
+$targets = Get-Process | Where-Object { $_.ProcessName -match 'Polytoria' }
 if (-not $targets) { Write-Output 'No running clients found.'; exit }
 
 $localCopy = [PSInject]::LoadLibraryW($DllPath)
