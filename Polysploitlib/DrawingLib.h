@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <mutex>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
@@ -8,32 +9,34 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "D3Dcompiler.lib")
 
-struct Vec2 { float x = 0, y = 0; };
-struct Color3 { float r = 0, g = 0, b = 0; };
-
-struct Shape {
+// Universal drawing object shared by the Lua Drawing API and the ImGui renderer.
+struct DrawObj {
+    int kind = 0; // 0=Line 1=Square 2=Circle 3=Triangle 4=Text
     bool Visible = true;
-    int ZIndex = 1;
-    virtual ~Shape() = default;
+    bool Filled = false;
+    bool Center = false;
+    float X1 = 0, Y1 = 0;         // line from / position / p1
+    float X2 = 100, Y2 = 100;     // line to / p2
+    float X3 = 200, Y3 = 200;     // p3
+    float SizeX = 100, SizeY = 100; // square size
+    float Radius = 20;
+    float Thickness = 1;
+    float NumSides = 128;
+    float TextSize = 14;
+    float R = 1, G = 1, B = 1;
+    float Transparency = 1;
+    std::string Text;
 };
 
-struct ShapeLine : Shape { Vec2 From, To; Color3 Color; float Thickness = 1; float Transparency = 1; };
-struct ShapeSquare : Shape { Vec2 Position, Size; Color3 Color; float Thickness = 1, Rounding = 0; bool Filled = false; float Transparency = 1; };
-struct ShapeCircle : Shape { Vec2 Position; Color3 Color; float Radius = 0, Thickness = 1; bool Filled = false; float NumSides = 128; float Transparency = 1; };
-struct ShapeTriangle : Shape { Vec2 P1, P2, P3; Color3 Color; float Thickness = 1; bool Filled = false; float Transparency = 1; };
-struct ShapeText : Shape { std::string Text; Vec2 Position; Color3 Color; bool Center = false, Outline = false; float Transparency = 1; float Size = 14; Vec2 TextBounds = {0, 14}; };
-
 namespace DrawStorage {
-    extern std::vector<ShapeLine*> Lines;
-    extern std::vector<ShapeSquare*> Squares;
-    extern std::vector<ShapeCircle*> Circles;
-    extern std::vector<ShapeTriangle*> Triangles;
-    extern std::vector<ShapeText*> Texts;
+    extern std::vector<DrawObj*> Objects;
+    extern std::mutex Mtx;
 }
 
 class DrawingAPI {
 public:
     static bool Init();
     static bool Shutdown();
+    static void NotifyInjected();   // shows the "Polysploit Injected!" toast
     static HWND GameWindow;
 };

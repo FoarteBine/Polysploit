@@ -1,5 +1,21 @@
 # Polysploit API Reference
 
+## Build status
+
+`status.json` in the repository root and next to the exe:
+
+```json
+{
+  "polysploit_version": "2.0",
+  "polytoria_version": "2.0.29",
+  "status": "undetected",
+  "notes": "",
+  "download_url": ""
+}
+```
+
+`status` is `undetected`, `detected` or `updating`. A `detected` build shows an error and closes. An `updating` build shows a warning and starts. `notes` replaces the default message text.
+
 ## Environment
 
 | Function | Returns | Description |
@@ -14,8 +30,14 @@
 
 | Global | Type | Description |
 |---|---|---|
-| `_VERSION` | `string` | `"Polysploit v0.1"` |
+| `_VERSION` | `string` | `"Polysploit v2.0"` |
 | `_SHARED` | `table` | Empty table shared across all script executions |
+
+## Script loading
+
+| Function | Returns | Description |
+|---|---|---|
+| `loadstring(source [, chunkname])` | `function` or `nil, error` | Compiles the source with `Luau.Compiler.dll` and loads the bytecode on the game state. Real compilation, no source rewriting. |
 
 ## File I/O
 
@@ -39,6 +61,37 @@ All file operations are sandboxed to the `workspace\` directory next to `Injecto
 |---|---|---|
 | `httpget(url)` | `string` | GET request via WinHTTP |
 | `httpupload(url [, data])` | `string` | POST request via WinHTTP |
+
+## ENet traffic
+
+Godot's ENet module sends UDP through `ws2_32` (`sendto`, `recvfrom`, `send`, `recv`). The DLL hooks these functions with MinHook and keeps the last 2000 datagrams in memory. Payloads are still wrapped/encrypted by the client, so they are raw bytes, not decoded ENet commands.
+
+| Function | Returns | Description |
+|---|---|---|
+| `enetstart()` | `boolean` | Install the socket hooks and start capture |
+| `enetstop()` | `boolean` | Stop capture (hooks stay installed) |
+| `enetclear()` | `boolean` | Drop the captured packets |
+| `enetget([max])` | `table` | Up to `max` (default 50, cap 500) recent packets |
+| `enetsendraw(data, ip, port)` | `number` | Send raw UDP bytes from the DLL's own socket; returns bytes sent or `-1` |
+
+Each packet is a table: `dir` (`"out"`/`"in"`), `addr` (`"ip:port"`), `size`, `time` (ms tick), `data` (full bytes), `hex` (first 48 bytes), `peer`, `flags`, `cmd` (ENet header guess).
+
+Example:
+
+```lua
+enetstart()
+enetclear()
+task.wait(5)
+local p = enetget(100)
+local out = {}
+for i, v in ipairs(p) do
+    out[#out + 1] = v.dir .. " " .. v.addr .. " len=" .. v.size .. " " .. v.hex
+end
+writefile("enet.txt", table.concat(out, "\n"))
+return "packets=" .. #p
+```
+
+Known limits: outbound traffic is captured (observed server `78.46.41.76:5003`/`5006`), inbound was not seen yet. The body is not plain ENet, so reading or editing commands needs a hook inside the client executable, at the point where packets are still decrypted.
 
 ## Clipboard
 
@@ -67,13 +120,52 @@ All file operations are sandboxed to the `workspace\` directory next to `Injecto
 | `make_readonly(table)` | `table` | Make table/userdata readonly |
 | `setrawmetatable(obj, metatable)` | `boolean` | Set object's metatable |
 | `getrawmetatable(obj)` | `table` or `nil` | Get object's metatable |
-| `hookfunction(...)` | `boolean` | Stub — returns `true` |
+| `hookmetamethod(obj, name, hook)` | `function` | Hook a metamethod (`__index`, `__namecall`, ...). Returns the old metamethod. |
+| `getnamecallmethod()` | `string` or `nil` | Method name inside a `__namecall` hook |
 
-## Decompiler
+## Closures
 
 | Function | Returns | Description |
 |---|---|---|
-| `decompile(func [, filename])` | `string` | Save bytecode to workspace. If `Unluau.CLI.exe` is present, also runs decompiler. |
+| `hookfunction(old, hook)` | `function` | Point every reference to `old` at `hook`; returns a copy that still runs the original body. Luau functions only (C functions are rejected). |
+| `clonefunction(f)` | `function` | Copy of a Luau or C function |
+| `islclosure(f)` | `boolean` | True for a Luau closure |
+| `iscclosure(f)` | `boolean` | True for a C closure |
+| `checkcaller()` | `boolean` | True when running inside the executor's own script thread |
+
+## Scripts (UNC-standard names)
+
+Scene-tree reads from the injected remote thread race the engine and fail-fast the game (`0xC0000409`). These functions marshal the dangerous part onto the game's main thread (lightweight window subclass, no D3D dependency), where the same reads are as safe as game scripts. The game briefly freezes while a call runs — normal.
+
+| Function | Returns | Description |
+|---|---|---|
+| `getscripts()` | `table` | Array of all `Script`/`LocalScript`/`ModuleScript` instances in the DataModel (Workspace, ReplicatedStorage, ReplicatedFirst, StarterGui, StarterPack, StarterPlayer, Players). |
+| `decompile(func [, filename])` | `string` | Function: built-in decompiler v2 — rebuilds `if/else`, `while`, `repeat`, numeric/`generic for`, calls and table constructors (no `goto` in Luau). Reads `Proto`/`TValue`/`TString` with the Luau 0.640 layout used by client 2.0.29. Also saves `.luau`/`.lua` to workspace. Script instance: returns its `.Source` read on the main thread. |
+| `getscriptbytecode(func)` | `string` | Function: raw Luau bytecode (binary string). Script instance: `.Source` read on the main thread, recompiled to bytecode. Save via `writefile("dump.luau", getscriptbytecode(f))`. |
+
+Example — dump every script's source to one file:
+
+```lua
+local scripts = getscripts()
+print("scripts: " .. #scripts)
+local out = {}
+for i, s in ipairs(scripts) do
+    local ok, src = pcall(decompile, s)
+    out[#out + 1] = "-- ===== " .. tostring(s) .. "\n" .. (ok and src or "-- FAILED: " .. tostring(src)) .. "\n"
+end
+writefile("all_scripts.lua", table.concat(out, "\n"))
+print("wrote all_scripts.lua")
+```
+
+Notes: `decompile`/`getscriptbytecode` on instances need readable `.Source` (else `Source not accessible`). Concurrent calls get `main thread busy`. `getscripts` caps at 100000 nodes / depth 128.
+
+## Script logger (passive, no tree walking)
+
+The DLL hooks the game's own `luau_load` (MinHook) on first successful init. Every script the game itself loads is saved to `workspace\autoload\` as `NNN_name.luau` (bytecode) + `NNN_name.lua` (decompiled source). Always on; limits: first 300 scripts, chunks < 2 MB, duplicates skipped (FNV-1a). Own executor loads (`=s`, `=menu`, `=enum`, `=src`) are never logged. Scripts loaded before injection are missed — use `getscripts()` for those instead of rejoining. |
+
+## Unload
+
+The `Unload` export stops the overlay, removes the hooks and keeps the module mapped. The injector no longer calls `FreeLibrary`: unmapping code that the game still uses (globals, window proc, D3D trampolines) crashed the client.
 
 ## FPS Cap
 

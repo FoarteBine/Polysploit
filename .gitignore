@@ -1,0 +1,16 @@
+# Build output
+x64/
+bin/
+obj/
+*.user
+
+# Visual Studio
+.vs/
+
+# Scratch files
+*.obj
+*.bak
+workspace/
+
+# stray build dirs
+Polysploit/Users*

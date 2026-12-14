@@ -14,6 +14,10 @@ namespace Polysploit
         public MainWindow()
         {
             InitializeComponent();
+            var st = App.Status;
+            string name = $"Polysploit {st.PolysploitVersion}";
+            Title = $"{name} - Polytoria {st.PolytoriaVersion} ({st.StatusText})";
+            if (TitleText != null) TitleText.Text = $"{name} | Polytoria {st.PolytoriaVersion} | {st.StatusText}";
             Loaded += MainWindow_Loaded;
             Closed += (_, _) => _injector.Dispose();
         }
@@ -59,17 +63,12 @@ namespace Polysploit
             Output(">> Executing...");
             try
             {
-                // Strip Lua comments (safe — no execution effect) to avoid protocol issues
-                code = System.Text.RegularExpressions.Regex.Replace(code, @"--\[(=*)\[.*?\]\1\]", "", System.Text.RegularExpressions.RegexOptions.Singleline);
-                code = System.Text.RegularExpressions.Regex.Replace(code, @"--[^\n\r]*", "", System.Text.RegularExpressions.RegexOptions.Multiline);
-                // Force single line for the line-based protocol
-                string flat = code.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ");
                 var clients = await _injector.GetClientsAsync();
                 int done = 0;
                 foreach (var c in clients)
                 {
                     if (c.Status != ClientStatus.Ready) continue;
-                    string result = await _injector.SendCommand($"execute {c.Pid} {flat}");
+                    string result = await _injector.ExecuteAsync(c.Pid, code);
                     Output(result);
                     done++;
                 }
@@ -147,19 +146,23 @@ namespace Polysploit
             Output(">> Executing file...");
             try
             {
-                string flat = code.Replace("\r\n", " ").Replace("\n", " ");
                 var clients = await _injector.GetClientsAsync();
                 int done = 0;
                 foreach (var c in clients)
                 {
                     if (c.Status != ClientStatus.Ready) continue;
-                    string result = await _injector.SendCommand($"execute {c.Pid} {flat}");
+                    string result = await _injector.ExecuteAsync(c.Pid, code);
                     Output(result);
                     done++;
                 }
                 if (done == 0) Output("No attached clients.");
             }
             catch (Exception ex) { Output("Error: " + ex.Message); }
+        }
+
+        private void Gear_Click(object sender, RoutedEventArgs e)
+        {
+            GearMenu.IsOpen = true;
         }
 
         private void Clients_Click(object sender, RoutedEventArgs e)
@@ -181,7 +184,7 @@ namespace Polysploit
             Output(">> Attaching...");
             try
             {
-                string result = await _injector.SendCommand("attach");
+                string result = await _injector.AttachAsync();
                 Output(result);
                 // refresh client list after attach
                 var clients = await _injector.GetClientsAsync();
@@ -196,7 +199,7 @@ namespace Polysploit
             Output(">> Unloading DLL...");
             try
             {
-                string result = await _injector.SendCommand("unload");
+                string result = await _injector.UnloadAsync();
                 Output(result);
             }
             catch (Exception ex) { Output("Error: " + ex.Message); }

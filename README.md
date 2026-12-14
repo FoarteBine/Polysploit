@@ -1,7 +1,12 @@
-# Polysploit
+# Polysploit 2.0
 
-Status: Not updated🔴
-Recommended: https://github.com/FoarteBine/Polycheat-Build
+| | |
+|---|---|
+| Polysploit version | 2.0 |
+| Polytoria version | 2.0.29 |
+| Status | undetected |
+
+Status and version come from [`status.json`](status.json). The GUI reads the same file at start: `detected` shows a message and closes, `updating` shows a warning only.
 
 Polysploit is a script executor for **Polytoria**. It injects a DLL into the target process, hooks the Luau VM, and exposes a custom Lua API for automation, drawing, and debugging.
 <img width="895" height="594" alt="image" src="https://github.com/user-attachments/assets/d595c7b8-b3a2-4290-bc68-87f2574d4c9b" />

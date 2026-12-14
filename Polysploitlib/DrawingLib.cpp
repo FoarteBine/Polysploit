@@ -3,72 +3,30 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_win32.h"
 #include "imgui/imgui_impl_dx12.h"
+#include "MinHook/MinHook.h"
 #include <d3dcompiler.h>
 
 #define LUA_GLOBALSINDEX (-10002)
 #define LUA_REGISTRYINDEX (-10000)
 
 // ---- Shape storage ----
-std::vector<ShapeLine*> DrawStorage::Lines;
-std::vector<ShapeSquare*> DrawStorage::Squares;
-std::vector<ShapeCircle*> DrawStorage::Circles;
-std::vector<ShapeTriangle*> DrawStorage::Triangles;
-std::vector<ShapeText*> DrawStorage::Texts;
+std::vector<DrawObj*> DrawStorage::Objects;
+std::mutex DrawStorage::Mtx;
 HWND DrawingAPI::GameWindow = nullptr;
 
-// ---- Inline hook helpers ----
-struct Hook {
-    void* target = nullptr, *detour = nullptr, *trampoline = nullptr;
-    uint8_t saved[14]{};
-};
+// ---- Menu / toast state ----
+bool g_menuOpen = false;
+static char g_codeBuf[16384] = "";
+static char g_result[512] = "";
+static uint64_t g_toastUntil = 0;
+static bool g_apiInited = false;
 
-static void* AllocNear(void* target, size_t size) {
-    SYSTEM_INFO si; GetSystemInfo(&si);
-    uint64_t min = (uint64_t)target - 0x7FFFFFFF, max = (uint64_t)target + 0x7FFFFFFF;
-    uint64_t page = (uint64_t)si.lpMinimumApplicationAddress;
-    MEMORY_BASIC_INFORMATION mbi;
-    while (page < max) {
-        if (VirtualQuery((void*)page, &mbi, sizeof(mbi)) && mbi.State == MEM_FREE && mbi.RegionSize >= size) {
-            uint64_t addr = (uint64_t)mbi.BaseAddress;
-            if (addr >= min && addr + size <= max) {
-                void* a = VirtualAlloc(mbi.BaseAddress, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-                if (a) return a;
-            }
-        }
-        page = (uint64_t)mbi.BaseAddress + mbi.RegionSize;
-    }
-    return VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-}
+// Implemented in dllmain: compiles and runs Lua source on the game state.
+void RunLuaSource(const char* src, char* out, int outmax);
 
-static bool InstallHook(Hook* h, void* target, void* detour) {
-    h->target = target; h->detour = detour;
-    memcpy(h->saved, target, 14);
-    h->trampoline = AllocNear(target, 32);
-    if (!h->trampoline) return false;
-    uint8_t* t = (uint8_t*)h->trampoline;
-    memcpy(t, h->saved, 14); t += 14;
-    t[0] = 0xFF; t[1] = 0x25; *(uint32_t*)(t + 2) = 0;
-    *(uintptr_t*)(t + 6) = (uintptr_t)target + 14;
-    DWORD old; VirtualProtect(target, 14, PAGE_EXECUTE_READWRITE, &old);
-    uint8_t* d = (uint8_t*)target;
-    d[0] = 0xFF; d[1] = 0x25; *(uint32_t*)(d + 2) = 0;
-    *(uintptr_t*)(d + 6) = (uintptr_t)detour;
-    VirtualProtect(target, 14, old, &old);
-    return true;
-}
-
-static void UninstallHook(Hook* h) {
-    if (h->target) {
-        DWORD old; VirtualProtect(h->target, 14, PAGE_EXECUTE_READWRITE, &old);
-        memcpy(h->target, h->saved, 14);
-        VirtualProtect(h->target, 14, old, &old);
-    }
-    if (h->trampoline) { VirtualFree(h->trampoline, 0, MEM_RELEASE); h->trampoline = nullptr; }
-    memset(h, 0, sizeof(*h));
-}
-
-// ---- D3D12 hook state ----
-static Hook g_presentHook, g_execHook, g_resizeHook;
+// ---- D3D12 hook state (MinHook-based) ----
+static void* g_presentTarget = nullptr, *g_execTarget = nullptr, *g_resizeTarget = nullptr;
+static void* g_presentTramp = nullptr, *g_execTramp = nullptr, *g_resizeTramp = nullptr;
 static ID3D12Device* g_device = nullptr;
 static ID3D12CommandQueue* g_queue = nullptr;
 static ID3D12DescriptorHeap* g_rtvHeap = nullptr, *g_srvHeap = nullptr;
@@ -90,6 +48,7 @@ static FrameCtx* g_frames = nullptr;
 
 // ---- Forward declarations ----
 static void RenderImGui();
+static bool NeedRender();
 static void InitImGui(IDXGISwapChain3* swap);
 static void CleanupImGui();
 
@@ -98,24 +57,43 @@ static void __stdcall ExecHook(ID3D12CommandQueue* q, UINT cnt, ID3D12CommandLis
     if (!g_queue && q && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
         g_queue = q; g_queue->AddRef();
     }
-    ((void(__stdcall*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*))g_execHook.trampoline)(q, cnt, lists);
+    ((void(__stdcall*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*))g_execTramp)(q, cnt, lists);
 }
 
 static HRESULT __stdcall ResizeHook(IDXGISwapChain3* swap, UINT cnt, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
     CleanupImGui();
-    HRESULT hr = ((HRESULT(__stdcall*)(IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT))g_resizeHook.trampoline)(swap, cnt, w, h, fmt, flags);
+    HRESULT hr = ((HRESULT(__stdcall*)(IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT))g_resizeTramp)(swap, cnt, w, h, fmt, flags);
     if (SUCCEEDED(hr)) InitImGui(swap);
     return hr;
 }
 
+// Only touch the game's D3D12 queue when we actually have something to draw.
+// Submitting every frame (even empty) destabilizes Godot's D3D12 renderer.
+static bool NeedRender() {
+    if (g_menuOpen) return true;
+    if (g_toastUntil > GetTickCount64()) return true;
+    std::lock_guard<std::mutex> lock(DrawStorage::Mtx);
+    return !DrawStorage::Objects.empty();
+}
+
+static void PresentBody(IDXGISwapChain3* swap);
+
+// An exception that leaves this hook kills the process with
+// STATUS_FATAL_USER_CALLBACK_EXCEPTION (0xC000041D).
 static HRESULT __stdcall PresentHook(IDXGISwapChain3* swap, UINT sync, UINT flags) {
+    try { PresentBody(swap); } catch (...) {}
+    return ((HRESULT(__stdcall*)(IDXGISwapChain3*, UINT, UINT))g_presentTramp)(swap, sync, flags);
+}
+
+static void PresentBody(IDXGISwapChain3* swap) {
     if (!g_ready) InitImGui(swap);
-    if (g_ready) {
+    if (g_ready && NeedRender()) {
         UINT idx = swap->GetCurrentBackBufferIndex();
         FrameCtx& f = g_frames[idx];
         if (f.FenceVal && g_fence->GetCompletedValue() < (UINT64)f.FenceVal) {
             g_fence->SetEventOnCompletion(f.FenceVal, g_fenceEvent);
-            WaitForSingleObject(g_fenceEvent, INFINITE);
+            // Bounded wait: never hard-lock the game thread on our fence
+            WaitForSingleObject(g_fenceEvent, 500);
         }
         f.Alloc->Reset();
         g_cl->Reset(f.Alloc, nullptr);
@@ -145,11 +123,13 @@ static HRESULT __stdcall PresentHook(IDXGISwapChain3* swap, UINT sync, UINT flag
         g_queue->Signal(g_fence, g_fenceVal);
         f.FenceVal = g_fenceVal;
     }
-    return ((HRESULT(__stdcall*)(IDXGISwapChain3*, UINT, UINT))g_presentHook.trampoline)(swap, sync, flags);
 }
 
 static LRESULT IMGUI_IMPL_API WndProcHook(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (g_ready && ImGui::GetCurrentContext()) ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp);
+    try {
+        if (msg == WM_KEYDOWN && wp == VK_INSERT) g_menuOpen = !g_menuOpen;
+        if (g_ready && ImGui::GetCurrentContext()) ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp);
+    } catch (...) {}
     return CallWindowProc(g_oldWndProc, hwnd, msg, wp, lp);
 }
 
@@ -159,7 +139,7 @@ static void WaitGPU() {
     g_fenceVal++;
     if (SUCCEEDED(g_queue->Signal(g_fence, g_fenceVal)) && g_fence->GetCompletedValue() < g_fenceVal) {
         g_fence->SetEventOnCompletion(g_fenceVal, g_fenceEvent);
-        WaitForSingleObject(g_fenceEvent, INFINITE);
+        WaitForSingleObject(g_fenceEvent, 500);
     }
 }
 
@@ -265,77 +245,144 @@ static bool GetD3D12Addrs(void** outPresent, void** outExec, void** outResize) {
 }
 
 // ---- Rendering ----
-static ImColor ToImC(const Color3& c, float a) {
-    float r = c.r, g = c.g, b = c.b;
-    if (r > 1 || g > 1 || b > 1) { r /= 255; g /= 255; b /= 255; }
-    return ImColor(r, g, b, a);
+static void DrawObjOnList(ImDrawList* dl, const DrawObj& o) {
+    ImU32 col = IM_COL32((int)(o.R * 255), (int)(o.G * 255), (int)(o.B * 255), (int)(o.Transparency * 255));
+    switch (o.kind) {
+    case 0: // Line
+        dl->AddLine({o.X1, o.Y1}, {o.X2, o.Y2}, col, o.Thickness);
+        break;
+    case 1: // Square
+        if (o.Filled) dl->AddRectFilled({o.X1, o.Y1}, {o.X1 + o.SizeX, o.Y1 + o.SizeY}, col, 0);
+        else dl->AddRect({o.X1, o.Y1}, {o.X1 + o.SizeX, o.Y1 + o.SizeY}, col, 0, 15, o.Thickness);
+        break;
+    case 2: // Circle
+        if (o.Filled) dl->AddCircleFilled({o.X1, o.Y1}, o.Radius, col, (int)o.NumSides);
+        else dl->AddCircle({o.X1, o.Y1}, o.Radius, col, (int)o.NumSides, o.Thickness);
+        break;
+    case 3: // Triangle
+        if (o.Filled) dl->AddTriangleFilled({o.X1, o.Y1}, {o.X2, o.Y2}, {o.X3, o.Y3}, col);
+        else dl->AddTriangle({o.X1, o.Y1}, {o.X2, o.Y2}, {o.X3, o.Y3}, col, o.Thickness);
+        break;
+    case 4: { // Text
+        ImVec2 p = {o.X1, o.Y1};
+        if (o.Center) {
+            ImVec2 sz = ImGui::CalcTextSize(o.Text.c_str());
+            p = {o.X1 - sz.x * 0.5f, o.Y1 - sz.y * 0.5f};
+        }
+        dl->AddText(nullptr, o.TextSize, p, col, o.Text.c_str(), o.Text.c_str() + o.Text.size());
+        break;
+    }
+    }
+}
+
+static void RenderShapes() {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    std::lock_guard<std::mutex> lock(DrawStorage::Mtx);
+    for (DrawObj* o : DrawStorage::Objects) {
+        if (!o || !o->Visible) continue;
+        DrawObjOnList(dl, *o);
+    }
+}
+
+static void RenderMenu() {
+    if (!g_menuOpen) return;
+    ImGui::SetNextWindowSize({620, 440}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos({ImGui::GetIO().DisplaySize.x * 0.5f - 310, ImGui::GetIO().DisplaySize.y * 0.5f - 220}, ImGuiCond_FirstUseEver);
+    ImGui::Begin("Polysploit", &g_menuOpen, ImGuiWindowFlags_NoCollapse);
+    ImGui::InputTextMultiline("##code", g_codeBuf, sizeof(g_codeBuf), ImVec2(-1, -ImGui::GetFrameHeightWithSpacing() * 3 - 8));
+    if (ImGui::Button("Execute", ImVec2(100, 28))) {
+        if (g_codeBuf[0]) RunLuaSource(g_codeBuf, g_result, sizeof(g_result));
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear", ImVec2(100, 28))) {
+        g_codeBuf[0] = 0;
+        g_result[0] = 0;
+    }
+    if (g_result[0]) ImGui::TextWrapped("%s", g_result);
+    ImGui::End();
+}
+
+static void RenderToast() {
+    uint64_t now = GetTickCount64();
+    if (now >= g_toastUntil) return;
+    float remain = (float)(g_toastUntil - now);
+    float alpha = remain < 500.f ? remain / 500.f : 1.0f;
+
+    const char* msg = "Polysploit Injected!";
+    ImVec2 ts = ImGui::CalcTextSize(msg);
+    float padX = 18, padY = 10;
+    float w = ts.x + padX * 2, h = ts.y + padY * 2;
+    ImVec2 disp = ImGui::GetIO().DisplaySize;
+    ImVec2 mn = {disp.x - w - 24, disp.y - h - 24};
+    ImVec2 mx = {disp.x - 24, disp.y - 24};
+
+    ImDrawList* fdl = ImGui::GetForegroundDrawList();
+    ImU32 bg = IM_COL32(20, 20, 25, (int)(230 * alpha));
+    ImU32 border = IM_COL32(124, 58, 237, (int)(255 * alpha));
+    ImU32 text = IM_COL32(235, 235, 245, (int)(255 * alpha));
+    fdl->AddRectFilled(mn, mx, bg, 6.0f);
+    fdl->AddRect(mn, mx, border, 6.0f, 0, 1.5f);
+    fdl->AddText({mn.x + padX, mn.y + padY}, text, msg);
 }
 
 static void RenderImGui() {
-    auto dl = ImGui::GetBackgroundDrawList();
-    for (auto* l : DrawStorage::Lines) {
-        if (!l->Visible) continue;
-        dl->AddLine({l->From.x, l->From.y}, {l->To.x, l->To.y}, ToImC(l->Color, l->Transparency), l->Thickness);
-    }
-    for (auto* s : DrawStorage::Squares) {
-        if (!s->Visible) continue;
-        ImVec2 mn = {s->Position.x, s->Position.y}, mx = {s->Position.x + s->Size.x, s->Position.y + s->Size.y};
-        auto c = ToImC(s->Color, s->Transparency);
-        if (s->Filled) dl->AddRectFilled(mn, mx, c, s->Rounding);
-        else dl->AddRect(mn, mx, c, s->Rounding, 15, s->Thickness);
-    }
-    for (auto* c : DrawStorage::Circles) {
-        if (!c->Visible) continue;
-        auto col = ToImC(c->Color, c->Transparency);
-        ImVec2 p = {c->Position.x, c->Position.y};
-        if (c->Filled) dl->AddCircleFilled(p, c->Radius, col, (int)c->NumSides);
-        else dl->AddCircle(p, c->Radius, col, (int)c->NumSides, c->Thickness);
-    }
-    for (auto* t : DrawStorage::Triangles) {
-        if (!t->Visible) continue;
-        auto col = ToImC(t->Color, t->Transparency);
-        ImVec2 a = {t->P1.x, t->P1.y}, b = {t->P2.x, t->P2.y}, cc = {t->P3.x, t->P3.y};
-        if (t->Filled) dl->AddTriangleFilled(a, b, cc, col);
-        else dl->AddTriangle(a, b, cc, col, t->Thickness);
-    }
-    for (auto* t : DrawStorage::Texts) {
-        if (!t->Visible) continue;
-        auto col = ToImC(t->Color, t->Transparency);
-        ImVec2 p = {t->Position.x, t->Position.y};
-        dl->AddText(nullptr, t->Size, p, col, t->Text.c_str(), t->Text.c_str() + t->Text.size());
-        ImVec2 bnd = ImGui::CalcTextSize(t->Text.c_str(), t->Text.c_str() + t->Text.size());
-        t->TextBounds = {bnd.x, bnd.y};
-    }
+    RenderShapes();
+    RenderMenu();
+    RenderToast();
 }
 
 // ---- Public API ----
 bool DrawingAPI::Init() {
+    if (g_apiInited) return true;
     void *pa, *ea, *ra;
     if (!GetD3D12Addrs(&pa, &ea, &ra)) return false;
-    InstallHook(&g_execHook, ea, ExecHook);
-    InstallHook(&g_presentHook, pa, PresentHook);
-    InstallHook(&g_resizeHook, ra, ResizeHook);
+    { MH_STATUS mhs_ = MH_Initialize(); if (mhs_ != MH_OK && mhs_ != MH_ERROR_ALREADY_INITIALIZED) return false; }
+    if (MH_CreateHook(pa, &PresentHook, &g_presentTramp) != MH_OK ||
+        MH_CreateHook(ea, &ExecHook, &g_execTramp) != MH_OK ||
+        MH_CreateHook(ra, &ResizeHook, &g_resizeTramp) != MH_OK) {
+        MH_Uninitialize();
+        return false;
+    }
+    if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
+        MH_Uninitialize();
+        return false;
+    }
+    g_presentTarget = pa; g_execTarget = ea; g_resizeTarget = ra;
+    g_apiInited = true;
     return true;
+}
+
+void DrawingAPI::NotifyInjected() {
+    g_toastUntil = GetTickCount64() + 5000;
+}
+
+static void UninitializeHooks() {
+    if (!g_apiInited) return;
+    MH_DisableHook(MH_ALL_HOOKS);
+    if (g_presentTarget) { MH_RemoveHook(g_presentTarget); g_presentTarget = nullptr; }
+    if (g_execTarget) { MH_RemoveHook(g_execTarget); g_execTarget = nullptr; }
+    if (g_resizeTarget) { MH_RemoveHook(g_resizeTarget); g_resizeTarget = nullptr; }
+    MH_Uninitialize();
+    g_presentTramp = g_execTramp = g_resizeTramp = nullptr;
 }
 
 bool DrawingAPI::Shutdown() {
     // Clear shapes
-    for (auto* p : DrawStorage::Lines) delete p; DrawStorage::Lines.clear();
-    for (auto* p : DrawStorage::Squares) delete p; DrawStorage::Squares.clear();
-    for (auto* p : DrawStorage::Circles) delete p; DrawStorage::Circles.clear();
-    for (auto* p : DrawStorage::Triangles) delete p; DrawStorage::Triangles.clear();
-    for (auto* p : DrawStorage::Texts) delete p; DrawStorage::Texts.clear();
+    std::lock_guard<std::mutex> lock(DrawStorage::Mtx);
+    for (auto* p : DrawStorage::Objects) delete p;
+    DrawStorage::Objects.clear();
 
     CleanupImGui();
     if (g_oldWndProc && GameWindow) {
         SetWindowLongPtrW(GameWindow, GWLP_WNDPROC, (LONG_PTR)g_oldWndProc);
         g_oldWndProc = nullptr;
     }
-    UninstallHook(&g_presentHook); UninstallHook(&g_execHook); UninstallHook(&g_resizeHook);
+    UninitializeHooks();
     if (g_queue) { g_queue->Release(); g_queue = nullptr; }
     if (g_device) { g_device->Release(); g_device = nullptr; }
     if (g_fence) { g_fence->Release(); g_fence = nullptr; }
     if (g_fenceEvent) { CloseHandle(g_fenceEvent); g_fenceEvent = nullptr; }
     g_fenceVal = 0; g_bufCount = 0; g_rtvSize = 0; GameWindow = nullptr;
+    g_apiInited = false;
     return true;
 }

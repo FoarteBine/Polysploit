@@ -60,10 +60,10 @@
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
             <Button Content="OK" Width="80" Height="28" Margin="0,0,6,0"
-                    Background="#3B3B4D" Foreground="#E4E4E7" BorderThickness="0"
+                    Background="#2D2D30" Foreground="#DCDCDC" BorderBrush="#4A4A4D"
                     FontSize="12" Click="OK_Click"/>
             <Button Content="Cancel" Width="80" Height="28"
-                    Background="#3B3B4D" Foreground="#E4E4E7" BorderThickness="0"
+                    Background="#2D2D30" Foreground="#DCDCDC" BorderBrush="#4A4A4D"
                     FontSize="12" Click="Cancel_Click"/>
         </StackPanel>
     </Grid>

@@ -61,7 +61,7 @@ static bool ConstantEquals(const TValue* a, const TValue* b) {
         case LUA_TVECTOR: {
             const float* av = vvalue(a);
             const float* bv = vvalue(b);
-            return av[0] == bv[0] && av[1] == bv[1] && av[2] == bv[2];
+            return av[0] == bv[0] && av[1] == bv[1] && av[2] == bv[2] && a->extra[0] == b->extra[0];
         }
         default: return false;
     }
@@ -133,8 +133,9 @@ static bool DumpConstant(LuauDumpState* D, const Proto* p, const TValue* o) {
         case LUA_TSTRING: DumpByte(D, LBC_CONSTANT_STRING); DumpVarInt(D, AddString(D, tsvalue(o))); return true;
         case LUA_TVECTOR: {
             const float* v = vvalue(o);
+            float vz = *(const float*)o->extra;
             DumpByte(D, LBC_CONSTANT_VECTOR);
-            DumpRaw(D, v[0]); DumpRaw(D, v[1]); DumpRaw(D, v[2]);
+            DumpRaw(D, v[0]); DumpRaw(D, v[1]); DumpRaw(D, vz);
             DumpRaw(D, (float)0.0f);
             return true;
         }
