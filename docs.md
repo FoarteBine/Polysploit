@@ -68,7 +68,9 @@ All file operations are sandboxed to the `workspace\` directory next to `Injecto
 
 ## ENet traffic
 
-Godot's ENet module sends UDP through `ws2_32` (`sendto`, `recvfrom`, `send`, `recv`). The DLL hooks these functions with MinHook and keeps the last 2000 datagrams in memory. Payloads are still wrapped/encrypted by the client, so they are raw bytes, not decoded ENet commands.
+Godot's ENet module sends UDP through `ws2_32` (`sendto`, `recvfrom`, `send`, `recv`). The DLL hooks these functions with MinHook and keeps the last 2000 datagrams in memory. Payloads are plain ENet: the client uses `ENetConnection` with `RangeCoder` compression (`Polytoria/scripts/network/NetworkInstance.cs` in the [client source](https://github.com/Polytoria/polytoria-game)). There is no encryption, but packets are compressed, so the captured bytes do not look like text.
+
+Client channels: `0` reliable, `3` transforms, `4` reliable transforms.
 
 | Function | Returns | Description |
 |---|---|---|
@@ -95,7 +97,16 @@ writefile("enet.txt", table.concat(out, "\n"))
 return "packets=" .. #p
 ```
 
-Known limits: outbound traffic is captured (observed server `78.46.41.76:5003`/`5006`), inbound was not seen yet. The body is not plain ENet, so reading or editing commands needs a hook inside the client executable, at the point where packets are still decrypted.
+Known limits: outbound traffic is captured (observed server `78.46.41.76:5003`/`5006`), inbound was not seen yet. Packets stay compressed (`RangeCoder`), so reading them needs a decompressor.
+
+## Client source
+
+The client source is public: [Polytoria/polytoria-game](https://github.com/Polytoria/polytoria-game) (MPL-2.0). Tag `2.0.29` matches our client. Useful facts:
+
+- Messages are serialized with MemoryPack (`scripts/utils/SerializeUtils.cs`), not encrypted.
+- Scripts reach the client as bytecode: `NetRecvAllScripts` sends a Zstd + MemoryPack array of `{NetID, Bytecode}` on join (`scripts/network/syncs/NetworkScriptSync.cs`). `Source` is not synced.
+- RPC methods use a `NetRpc` attribute; the numeric id is the sorted name order (`scripts/network/RpcDispatchRegistry.cs`).
+- The join handshake sends an integrity signature (`IIntegrityCheck`, `scripts/datamodel/services/NetworkService.cs`). The implementation is not in the public tree.
 
 ## Clipboard
 

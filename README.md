@@ -12,6 +12,10 @@ Polysploit is a script executor for **Polytoria**. It injects a DLL into the tar
 <img width="956" height="613" alt="Polysploit 2.01" src="https://github.com/user-attachments/assets/d5516c5f-cd60-49bb-a8f1-f48672b7f035" />
 
 
+## Client source
+
+The client source is public: [Polytoria/polytoria-game](https://github.com/Polytoria/polytoria-game) (MPL-2.0). Tag `2.0.29` matches the client this build targets.
+
 ## Architecture
 
 ```
