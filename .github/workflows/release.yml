@@ -46,17 +46,17 @@ jobs:
       - name: Pack
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $files = @(
-            "Polysploit.exe", "Polysploit.dll", "Polysploit.deps.json", "Polysploit.runtimeconfig.json",
-            "Polysploitlib.dll", "Injector.ps1", "status.json",
-            "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dll", "Microsoft.Web.WebView2.WinForms.dll"
-          )
-          foreach ($f in $files) {
-            $p = Join-Path "x64/Release" $f
-            if (Test-Path $p) { Copy-Item $p dist }
-          }
-          Compress-Archive -Path dist/* -DestinationPath "Polysploit-${{ steps.status.outputs.version }}.zip"
+          Copy-Item "Polysploitlib/x64/Release/Polysploitlib.dll" "x64/Release" -Force
+          Remove-Item "x64/Release/workspace" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "x64/Release/Polysploitlib.pdb", "x64/Release/Polysploit.pdb" -Force -ErrorAction SilentlyContinue
+          Compress-Archive -Path x64/Release/* -DestinationPath "Polysploit-${{ steps.status.outputs.version }}.zip" -Force
+          Get-ChildItem "Polysploit-${{ steps.status.outputs.version }}.zip" | Select-Object Name, Length
+
+      - name: Save artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Polysploit-${{ steps.status.outputs.version }}
+          path: Polysploit-${{ steps.status.outputs.version }}.zip
 
       - name: Upload to release
         if: github.event_name == 'release'
